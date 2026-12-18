@@ -6,6 +6,12 @@ const defaultOptions = {
     log: false,
 };
 
+const RECONNECT_MIN_DELAY = 1000;
+const RECONNECT_MAX_DELAY = 30000;
+// A rejected connection opens briefly before the hub closes it, so the delay
+// resets only after a connection has stayed open for this long.
+const STABLE_CONNECTION_TIME = 30000;
+
 class SocketConnection extends EventEmitter {
     constructor(connection) {
         super();
@@ -18,6 +24,33 @@ class SocketConnection extends EventEmitter {
 
         this.offline = false;
         this._isMounted = false;
+
+        this._reconnectTimer = null;
+        this._reconnectAttempts = 0;
+        this._connectedAt = 0;
+    }
+
+    _scheduleReconnect(con, onDone) {
+        if (this._reconnectTimer) return;
+
+        if (this._connectedAt && Date.now() - this._connectedAt >= STABLE_CONNECTION_TIME) {
+            this._reconnectAttempts = 0;
+        }
+        this._connectedAt = 0;
+
+        const delay = Math.min(RECONNECT_MIN_DELAY * (2 ** this._reconnectAttempts), RECONNECT_MAX_DELAY);
+        this._reconnectAttempts += 1;
+
+        this._reconnectTimer = setTimeout(async () => {
+            this._reconnectTimer = null;
+            await this._initialize(con);
+            if (onDone) onDone();
+        }, delay);
+    }
+
+    _cancelReconnect() {
+        clearTimeout(this._reconnectTimer);
+        this._reconnectTimer = null;
     }
 
     async _initialize(connection = '') {
@@ -37,8 +70,7 @@ class SocketConnection extends EventEmitter {
                         && this.options.forbiddenRestartExceptions.contains(error)) return;
                     this.socket = false;
                     /* eslint-disable no-underscore-dangle */
-                    await this._initialize(con);
-                    this.emit('reconnect');
+                    this._scheduleReconnect(con, () => this.emit('reconnect'));
                 }
             };
 
@@ -46,23 +78,29 @@ class SocketConnection extends EventEmitter {
 
             this.socket = socket;
             this._isMounted = true;
+            this._connectedAt = Date.now();
             this.emit('init');
         } catch (error) {
             if (this.options.log) console.log('Error, reconnecting...', error);
 
-            setTimeout(() => {
-                this._initialize(con);
-            }, 1000);
+            this._scheduleReconnect(con);
         }
     }
 
     async start(options = {}) {
         this.options = Object.assign(defaultOptions, options);
+        this._cancelReconnect();
+        this._reconnectAttempts = 0;
+        this._connectedAt = 0;
 
         await this._initialize();
     }
 
     async stop() {
+        if (this._reconnectTimer) {
+            this._cancelReconnect();
+            this._isMounted = false;
+        }
         if (typeof this.socket.stop !== 'function') {
             return
         }
