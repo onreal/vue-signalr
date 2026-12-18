@@ -143,16 +143,27 @@ var SocketConnection = function (_EventEmitter) {
                 var _this3 = this;
 
                 var connection = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : '';
-                var con, logLevel, socket;
+                var con, rejected, logLevel, socket;
                 return _regenerator2.default.wrap(function _callee3$(_context3) {
                     while (1) {
                         switch (_context3.prev = _context3.next) {
                             case 0:
                                 con = connection || this.connection;
+                                rejected = false;
                                 logLevel = this.options.log ? SignalR.LogLevel.Information : SignalR.LogLevel.None;
-                                _context3.prev = 2;
+                                _context3.prev = 3;
                                 socket = new SignalR.HubConnectionBuilder().withUrl(con).withAutomaticReconnect().configureLogging(logLevel).build();
 
+                                // Registered before start: the hub can reject before start() resolves.
+
+                                socket.on('connectionRejected', function (reason) {
+                                    rejected = true;
+                                    _this3._cancelReconnect();
+                                    _this3._isMounted = false;
+                                    _this3.socket = false;
+                                    if (_this3.options.log) console.log('Connection rejected', reason);
+                                    _this3.emit('rejected', reason);
+                                });
 
                                 socket.connection.onclose = function () {
                                     var _ref3 = (0, _asyncToGenerator3.default)( /*#__PURE__*/_regenerator2.default.mark(function _callee2(error) {
@@ -160,28 +171,38 @@ var SocketConnection = function (_EventEmitter) {
                                             while (1) {
                                                 switch (_context2.prev = _context2.next) {
                                                     case 0:
-                                                        if (!_this3._isMounted) {
-                                                            _context2.next = 6;
-                                                            break;
-                                                        }
-
-                                                        if (_this3.options.log) console.log('Reconnecting...', error);
-
-                                                        if (!(_this3.options.forbiddenRestartExceptions && _this3.options.forbiddenRestartExceptions.contains(error))) {
-                                                            _context2.next = 4;
+                                                        if (!(rejected || _this3.socket !== socket)) {
+                                                            _context2.next = 2;
                                                             break;
                                                         }
 
                                                         return _context2.abrupt('return');
 
-                                                    case 4:
+                                                    case 2:
+                                                        if (!_this3._isMounted) {
+                                                            _context2.next = 8;
+                                                            break;
+                                                        }
+
+                                                        if (_this3.options.log) console.log('Reconnecting...', error);
+
+                                                        if (!(_this3.options.forbiddenRestartExceptions && _this3.options.forbiddenRestartExceptions.some(function (e) {
+                                                            return String(error).includes(e);
+                                                        }))) {
+                                                            _context2.next = 6;
+                                                            break;
+                                                        }
+
+                                                        return _context2.abrupt('return');
+
+                                                    case 6:
                                                         _this3.socket = false;
                                                         /* eslint-disable no-underscore-dangle */
                                                         _this3._scheduleReconnect(con, function () {
                                                             return _this3.emit('reconnect');
                                                         });
 
-                                                    case 6:
+                                                    case 8:
                                                     case 'end':
                                                         return _context2.stop();
                                                 }
@@ -194,32 +215,48 @@ var SocketConnection = function (_EventEmitter) {
                                     };
                                 }();
 
-                                _context3.next = 7;
+                                _context3.next = 9;
                                 return socket.start();
 
-                            case 7:
+                            case 9:
+                                if (!rejected) {
+                                    _context3.next = 11;
+                                    break;
+                                }
+
+                                return _context3.abrupt('return');
+
+                            case 11:
 
                                 this.socket = socket;
                                 this._isMounted = true;
                                 this._connectedAt = Date.now();
                                 this.emit('init');
-                                _context3.next = 17;
+                                _context3.next = 23;
                                 break;
 
-                            case 13:
-                                _context3.prev = 13;
-                                _context3.t0 = _context3['catch'](2);
+                            case 17:
+                                _context3.prev = 17;
+                                _context3.t0 = _context3['catch'](3);
 
+                                if (!rejected) {
+                                    _context3.next = 21;
+                                    break;
+                                }
+
+                                return _context3.abrupt('return');
+
+                            case 21:
                                 if (this.options.log) console.log('Error, reconnecting...', _context3.t0);
 
                                 this._scheduleReconnect(con);
 
-                            case 17:
+                            case 23:
                             case 'end':
                                 return _context3.stop();
                         }
                     }
-                }, _callee3, this, [[2, 13]]);
+                }, _callee3, this, [[3, 17]]);
             }));
 
             function _initialize() {
@@ -263,6 +300,7 @@ var SocketConnection = function (_EventEmitter) {
         key: 'stop',
         value: function () {
             var _ref5 = (0, _asyncToGenerator3.default)( /*#__PURE__*/_regenerator2.default.mark(function _callee5() {
+                var socket;
                 return _regenerator2.default.wrap(function _callee5$(_context5) {
                     while (1) {
                         switch (_context5.prev = _context5.next) {
@@ -282,10 +320,13 @@ var SocketConnection = function (_EventEmitter) {
                             case 3:
                                 this._isMounted = false;
                                 this.emit('destroy');
-                                _context5.next = 7;
-                                return this.socket.stop();
+                                socket = this.socket;
 
-                            case 7:
+                                this.socket = false;
+                                _context5.next = 9;
+                                return socket.stop();
+
+                            case 9:
                             case 'end':
                                 return _context5.stop();
                         }

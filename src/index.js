@@ -55,6 +55,7 @@ class SocketConnection extends EventEmitter {
 
     async _initialize(connection = '') {
         const con = connection || this.connection;
+        let rejected = false;
         const logLevel = this.options.log ? SignalR.LogLevel.Information : SignalR.LogLevel.None
         try {
             const socket = new SignalR.HubConnectionBuilder()
@@ -63,11 +64,22 @@ class SocketConnection extends EventEmitter {
                 .configureLogging(logLevel)
                 .build()
 
+            // Registered before start: the hub can reject before start() resolves.
+            socket.on('connectionRejected', (reason) => {
+                rejected = true;
+                this._cancelReconnect();
+                this._isMounted = false;
+                this.socket = false;
+                if (this.options.log) console.log('Connection rejected', reason);
+                this.emit('rejected', reason);
+            });
+
             socket.connection.onclose = async (error) => {
+                if (rejected || this.socket !== socket) return;
                 if (this._isMounted) {
                     if (this.options.log) console.log('Reconnecting...', error);
                     if (this.options.forbiddenRestartExceptions
-                        && this.options.forbiddenRestartExceptions.contains(error)) return;
+                        && this.options.forbiddenRestartExceptions.some(e => String(error).includes(e))) return;
                     this.socket = false;
                     /* eslint-disable no-underscore-dangle */
                     this._scheduleReconnect(con, () => this.emit('reconnect'));
@@ -75,12 +87,14 @@ class SocketConnection extends EventEmitter {
             };
 
             await socket.start();
+            if (rejected) return;
 
             this.socket = socket;
             this._isMounted = true;
             this._connectedAt = Date.now();
             this.emit('init');
         } catch (error) {
+            if (rejected) return;
             if (this.options.log) console.log('Error, reconnecting...', error);
 
             this._scheduleReconnect(con);
@@ -106,7 +120,9 @@ class SocketConnection extends EventEmitter {
         }
         this._isMounted = false;
         this.emit('destroy');
-        await this.socket.stop();
+        const socket = this.socket;
+        this.socket = false;
+        await socket.stop();
     }
 
     async authenticate(accessToken, options = {}) {
